@@ -367,7 +367,6 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
       const before = record.events.filter((e) => e.type === 'post' && e.item === id).length;
       const take = before + (v.p.has(id) ? 2 : 1);
       const e = record.append({ type: 'post', item: id, title: name.slice(0, lim.title), take, files: real, note: String(note || '').slice(0, lim.note), by: who, door: ctx.door || 'mcp', ...(ctx.thread ? { thread: ctx.thread } : {}) });
-      project.fresh();
       tell({ type: 'post', item: id });
       return { posted: id, take: e.take, see_it_at: url(), next: 'Call board_wait (or run the wait command) to get the verdict.' };
     },
