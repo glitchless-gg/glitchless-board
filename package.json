@@ -1,6 +1,6 @@
 {
   "name": "glitchless-board",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One small local board per game project, where the coding agents you build with (Claude Code, Codex, Cursor) meet. They post pictures, sounds and captures; you mark them Keep or Redo on a local page; each verdict reaches the agent that is waiting. MCP tools and a wait command. It starts no agent by itself.",
   "keywords": [
     "gamedev",
