@@ -69,4 +69,5 @@ export function titleFrom(name) {
 }
 
 /** Sorts names the way a person reads them: take_2 before take_10. */
-export const byName = (a, b) => a.localeCompare(b, 'en', { numeric: true, sensitivity: 'base' }) || (a < b ? -1 : a > b ? 1 : 0);
+const names = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+export const byName = (a, b) => names.compare(a, b) || (a < b ? -1 : a > b ? 1 : 0);

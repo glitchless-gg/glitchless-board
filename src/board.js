@@ -10,8 +10,8 @@
 //   - The board starts nobody. A message waits until the other agent next asks.
 
 import path from 'node:path';
-import { MEDIA, POSTED, isSound } from './config.js';
-import { allowedMedia, liveProject } from './project.js';
+import { MEDIA, POSTED, isSound, pageOf } from './config.js';
+import { allowedMedia, liveProject, mediaRoots } from './project.js';
 import { RESERVED_NAMES, cleanName, isInside, toPosix } from './util.js';
 
 export const LIMITS = {
@@ -32,9 +32,11 @@ const READ_MESSAGE_AS =
 const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 const cleared = (e) => !e || (!e.verdict && !e.note);
 
-export function createBoard({ config, record, codex = null, codexOn = config.codex.send, sendVia = config.codex.via, port = config.port, limits = {}, log = () => {} }) {
+export function createBoard({ config, record, codex = null, codexOn = config.codex.send, sendVia = config.codex.via, port = config.port, reload, limits = {}, log = () => {} }) {
   const lim = { ...LIMITS, ...limits };
-  const project = liveProject(config);
+  // Everything the record speaks of after a seq. The project keeps each as an item of its own.
+  const recorded = (after) => new Set(record.events.filter((e) => e.item && e.seq > after).map((e) => e.item));
+  const project = liveProject(config, { ids: recorded, seq: () => record.seq, ...(reload ? { reload } : {}) });
   // The port may be chosen when the server starts listening, so the address is worked out when asked for.
   const url = () => `http://127.0.0.1:${typeof port === 'function' ? port() : port}/`;
   const startSeq = record.seq;
@@ -53,13 +55,20 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
   const postTake = (e) => ({ take: e.take, seq: e.seq, by: e.by, title: e.title, note: e.note || '', at: e.at, files: e.files });
 
   /** Every item, once: { sections, ids: Map(id -> item), posted }. An item with posted takes lives in the top section. */
+  let built = null;
+  let read = 0; // events looked at so far
   function view() {
     const p = project.get();
+    // Only a scan, a post or an item put back changes it, so marking many things does not build it for each.
+    let posts = false;
+    for (; read < record.events.length; read++) if (record.events[read].type === 'post') posts = true;
+    if (built && !posts && built.p === p && built.size === p.size) return built;
     const postsBy = new Map();
     const taken = new Set(); // a file posted as a take belongs to that take's item, not to a card of its own
     for (const e of record.events) {
       if (e.type !== 'post') continue;
-      postsBy.set(e.item, [...(postsBy.get(e.item) || []), e]);
+      if (postsBy.has(e.item)) postsBy.get(e.item).push(e);
+      else postsBy.set(e.item, [e]);
       for (const f of e.files) if (p.idOfFile(f) !== e.item) taken.add(f);
     }
     const ids = new Map();
@@ -68,16 +77,16 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
     for (const s of p.sections) {
       const items = [];
       for (const it of s.items) {
-        if (taken.has(it.file)) continue;
+        if (taken.has(it.file) && !it.frames) continue;
         const mine = (postsBy.get(it.id) || []).map(postTake);
-        const item = { id: it.id, name: it.name, caption: it.caption, kind: s.kind, section: s.title, home: s.title, takes: [{ take: 1, seq: 0, by: 'project', files: [it.file] }, ...mine] };
+        const item = { id: it.id, name: it.name, caption: it.caption, kind: s.kind, section: s.title, home: s.title, at: it.at, ...(it.frames ? { frames: it.frames.count } : {}), takes: [{ take: 1, seq: 0, by: 'project', files: [it.file] }, ...mine] };
         ids.set(it.id, item);
         if (mine.length) {
           item.section = POSTED;
           posted.push(item);
         } else items.push(item);
       }
-      sections.push({ title: s.title, kind: s.kind, missing: !!s.missing, items });
+      sections.push({ title: s.title, kind: s.kind, missing: !!s.missing, items, left: s.left });
     }
     for (const [id, list] of postsBy) {
       if (ids.has(id)) continue;
@@ -87,7 +96,8 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
     }
     posted.sort((a, b) => b.takes[b.takes.length - 1].seq - a.takes[a.takes.length - 1].seq);
     if (posted.length) sections.unshift({ title: POSTED, kind: 'posts', missing: false, items: posted });
-    return { p, sections, ids };
+    built = { p, size: p.size, sections, ids };
+    return built;
   }
 
   /** The last verdict event for each item. */
@@ -320,12 +330,12 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
           const st = stateOf(it, mark);
           count[st]++;
           if ((state !== 'all' && st !== state) || (want && s.title.toLowerCase() !== want)) continue;
-          rows.push({ item: it.id, group: s.title, state: st, takes: it.takes.length, ...(mark && mark.note ? { note: mark.note } : {}) });
+          rows.push({ item: it.id, group: s.title, state: st, takes: it.takes.length, ...(it.frames ? { frames: it.frames } : {}), ...(mark && mark.note ? { note: mark.note } : {}) });
         }
         byGroup[s.title] = count; // every section is counted, whatever the filters
       }
       const max = Math.max(1, Math.min(500, Number(limit) || 60));
-      return { state, total: rows.length, shown: Math.min(rows.length, max), by_group: byGroup, items: rows.slice(0, max), agents_waiting: waitingNames(), see_it_at: url() };
+      return { state, total: rows.length, shown: Math.min(rows.length, max), by_group: byGroup, items: rows.slice(0, max), ...(leftOut(v).length ? { not_shown_one_by_one: leftOut(v) } : {}), agents_waiting: waitingNames(), see_it_at: url() };
     },
 
     board_read({ item } = {}) {
@@ -344,17 +354,21 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
       if (!name) throw new Error('board_post needs a title.');
       const who = cleanName(by) || 'agent';
       if (RESERVED_NAMES.includes(who)) throw new Error(`"${who}" is not a name an agent can post as. Use your own name in by.`);
-      project.fresh(); // the file may have been made a moment ago
-      const v = view();
+      const p = project.get();
+      const roots = mediaRoots(project.config);
       const asked = Array.isArray(files) ? files : [];
       if (!asked.length || asked.length > lim.files) throw new Error(`board_post needs 1 to ${lim.files} files.`);
-      const real = asked.map((f) => allowedMedia(v.p.roots, path.resolve(config.root, String(f))));
+      const real = asked.map((f) => allowedMedia(roots, path.resolve(config.root, String(f))));
       if (real.includes(null)) {
         const bad = asked.filter((_, i) => !real[i]);
         throw new Error(
-          `Not posted. Each file must be a picture or sound (${Object.keys(MEDIA).join(' ')}) that exists inside one of the project's media folders: ${v.p.roots.join(', ') || 'none are set in glitchless.board.json'}. Refused: ${bad.join(', ')}`,
+          `Not posted. Each file must be a picture or sound (${Object.keys(MEDIA).join(' ')}) that exists inside one of the project's media folders: ${roots.join(', ') || 'none are set in glitchless.board.json'}. Refused: ${bad.join(', ')}`,
         );
       }
+      // The file may have been made a moment ago, or left out as a frame or by the ignore list.
+      const now = project.config.sections;
+      for (const f of real) p.place(f, now);
+      const v = view();
       let id = item ? String(item) : null;
       if (id && !v.ids.has(id)) throw new Error(`No item "${id}" on the board. Leave item out to post something new.`);
       if (!id) {
@@ -530,48 +544,73 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
 
   // ─── For the page ───
 
-  function mediaUrl(file) {
-    const p = project.get();
+  function mediaUrl(p, file) {
     const rel = isInside(p.root, file) ? toPosix(path.relative(p.root, file)) : file;
     return `/media?p=${encodeURIComponent(rel)}`;
   }
 
-  function state() {
+  /** What each section holds that is not an item of its own: { section, frames, runs, ignored, over }. */
+  const leftOut = (v) => v.sections.filter((s) => s.left && (s.left.runs || s.left.ignored || s.left.over)).map((s) => ({ section: s.title, ...s.left }));
+
+  /** The newest `max` of a section's items, in the order the section has them. Posted takes are newest first already. */
+  function newest(s, max) {
+    if (s.items.length <= max) return s.items;
+    if (s.kind === 'posts') return s.items.slice(0, max);
+    const keep = new Set([...s.items].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, max));
+    return s.items.filter((it) => keep.has(it));
+  }
+
+  /**
+   * What the page shows. A long section comes with its newest items, and `rest` counts the others.
+   * `show` asks for more of a section: { [title]: how many }. `items` asks for those ids and no others.
+   */
+  function state({ show = {}, items } = {}) {
     const v = view();
     const marks = lastVerdicts();
     const out = { marks: {}, sections: [] };
+    const only = items && new Set(items);
+    const threads = boardThreads().size > 0;
+    const roots = mediaRoots(project.config);
     for (const s of v.sections) {
+      const shown = only ? s.items.filter((it) => only.has(it.id)) : newest(s, Math.max(pageOf(s.kind), Math.floor(Number(Object.hasOwn(show, s.title) && show[s.title])) || 0));
+      const rest = { waiting: 0, keep: 0, redo: 0 };
+      if (shown.length < s.items.length && !only) {
+        const here = new Set(shown);
+        for (const it of s.items) if (!here.has(it)) rest[stateOf(it, marks.get(it.id))]++;
+      }
       out.sections.push({
         title: s.title,
         kind: s.kind,
         missing: s.missing,
-        items: s.items.map((it) => {
+        rest,
+        items: shown.map((it) => {
           const mark = markOut(it, marks.get(it.id));
           if (mark) out.marks[it.id] = mark;
           // A take that reuses the files of an earlier one replaced them on disk: only the later one can be shown.
-          const shown = it.takes.filter((t, i) => !it.takes.slice(i + 1).some((later) => later.files.join('\n') === t.files.join('\n')));
+          const takes = it.takes.filter((t, i) => !it.takes.slice(i + 1).some((later) => later.files.join('\n') === t.files.join('\n')));
           return {
             id: it.id,
             name: it.name,
             ...(it.caption ? { caption: it.caption } : {}),
             ...(it.home !== s.title ? { home: it.home } : {}),
-            takes: shown.map((t) => ({
+            takes: takes.map((t) => ({
               take: t.take,
               by: t.by,
               ...(t.title ? { title: t.title } : {}),
               ...(t.note ? { note: t.note } : {}),
               ...(t.at ? { at: t.at } : {}),
-              files: t.files.map((f) => ({ name: path.basename(f), audio: isSound(f), src: allowedMedia(v.p.roots, f) ? mediaUrl(f) : null })),
+              files: t.files.map((f) => ({ name: path.basename(f), audio: isSound(f), src: t.by === 'project' || allowedMedia(roots, f) ? mediaUrl(v.p, f) : null })),
             })),
-            ...(threadOf(it.id) ? { send: sendState(it.id) } : {}),
+            ...(threads && threadOf(it.id) ? { send: sendState(it.id) } : {}),
           };
         }),
       });
     }
-    const problems = [...v.p.missing.map((f) => `The folder ${f} is not there.`), ...v.p.stats.logs.filter((l) => l.problem).map((l) => `The log ${l.log}: ${l.problem}.`)];
+    const problems = [...(project.problem ? [project.problem] : []), ...v.p.missing.map((f) => `The folder ${f} is not there.`), ...v.p.stats.logs.filter((l) => l.problem).map((l) => `The log ${l.log}: ${l.problem}.`)];
     return {
       project: v.p.name,
       ...out,
+      left: leftOut(v),
       waiting: waitingNames(),
       seq: record.seq,
       codex: codexOn,
@@ -586,7 +625,8 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
   /** The real path behind a /media address, or null. */
   function media(p) {
     if (typeof p !== 'string' || !p) return null;
-    return allowedMedia(project.get().roots, path.resolve(config.root, p));
+    const file = path.resolve(config.root, p);
+    return allowedMedia(project.get().roots, file) || allowedMedia(mediaRoots(project.config), file);
   }
 
   return {
@@ -603,6 +643,12 @@ export function createBoard({ config, record, codex = null, codexOn = config.cod
     sendToCodex,
     threadOfKey,
     stats: () => project.get().stats,
+    /** Scans the project without holding the process, if the last scan is old. A server calls it before the rest. */
+    ready: project.ready,
+    /** The settings in use now: glitchless.board.json is read again when it changes. */
+    get config() {
+      return project.config;
+    },
     on(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);

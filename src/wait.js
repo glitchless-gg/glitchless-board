@@ -31,6 +31,7 @@ export async function boardStatus(port) {
     if (!Array.isArray(s.sections)) return null;
     const count = { waiting: 0, keep: 0, redo: 0 };
     for (const section of s.sections) {
+      for (const k of Object.keys(count)) count[k] += section.rest?.[k] || 0; // counted, but not sent
       for (const it of section.items) {
         const m = s.marks[it.id];
         count[!m || !m.v || m.stale ? 'waiting' : m.v === 'redo' ? 'redo' : 'keep']++;

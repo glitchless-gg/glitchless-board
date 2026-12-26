@@ -57,7 +57,7 @@ A tool that can make HTTP requests on the same computer can use these, at `http:
 
 | Request | Answer |
 | --- | --- |
-| `GET /api/state` | Everything the page shows: sections, items, takes, marks, messages, who is waiting. |
+| `GET /api/state` | Everything the page shows: sections, items, takes, marks, messages, who is waiting. A long section comes with its newest items, and its `rest` counts the others: ask for more with `?show={"Section title":300}`. `left` counts the files grouped as frames or left out. |
 | `GET /api/wait?as=<name>&timeout=<s>&settle=<s>` | Stays open until a verdict or a message arrives for that name, then answers with it. |
 | `POST /mcp` | JSON-RPC 2.0: `initialize`, `tools/list`, `tools/call`. One JSON answer per request; no session. |
 | `GET /api/ping` | `{ "board": "glitchless-board", ... }` if a board is there. |

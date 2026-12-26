@@ -89,6 +89,10 @@
   .snd .n { flex: 1; min-width: 0; font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
   .snd .n small { display: block; color: var(--muted); font-weight: 400; }
   .snd input, .snd .stale { flex-basis: 100%; }
+  .more { margin-top: 12px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 13px; }
+  #left { margin: 0 0 18px; color: var(--text-2); font-size: 14px; overflow-wrap: anywhere; }
+  #left summary { cursor: pointer; }
+  #left p { margin: 6px 0 0; }
   .filter { max-width: 320px; margin-bottom: 10px; }
   .empty { color: var(--text-2); padding: 26px 0; max-width: 70ch; }
   #msgs { margin: 0 0 24px; }
@@ -113,6 +117,7 @@
   <p class="how">Mark anything <b>Keep</b> or <b>Redo</b>, and add a note if you like. Each click is saved in the board's record and goes to whichever agent is waiting, with how the thing was made. There is nothing to copy or paste.</p>
   <div id="problems"></div>
   <div id="msgs"></div>
+  <details id="left" hidden></details>
   <div id="root"></div>
   <footer><span id="ver"></span><span id="mcp"></span><span>This page answers this computer only. Agents have no way to give a verdict, but anything that can click here can.</span></footer>
 </main>
@@ -122,6 +127,7 @@ const BOOT = /*BOOT*/null;
 let DATA = null, marks = {}, messages = [];
 const painters = {};       // item id -> repaint that item from marks
 const sendPainters = {};   // item id -> repaint its Send to Codex row
+const show = {};           // section title -> how many of its items to ask for, once more were asked for
 const $ = (id) => document.getElementById(id);
 function el(tag, cls, ...kids) {
   const n = document.createElement(tag);
@@ -251,6 +257,7 @@ function card(it, section) {
   box.append(el('div', 'name', it.name));
   const by = newest.by === 'project' ? '' : ` · from ${newest.by}`;
   box.append(el('div', 'meta', (it.takes.length > 1 || newest.take > 1 ? `Take ${newest.take}` : 'In the project') + by + (it.home ? ` · ${it.home}` : '')));
+  if (it.frames) box.append(el('div', 'meta', `${it.frames} numbered frames, shown as one item. The picture is from the middle.`));
   if (it.caption) box.append(el('div', 'meta', it.caption));
   if (newest.note) box.append(el('div', 'meta', newest.note));
   box.append(el('div', 'verdict', c.keep, c.redo), c.note, c.stale);
@@ -278,6 +285,34 @@ function soundRow(it) {
   return row;
 }
 
+const restOf = (s) => (s.rest ? s.rest.waiting + s.rest.keep + s.rest.redo : 0);
+
+// A long section comes with its newest items. This asks for more of it.
+function moreRow(s) {
+  const all = s.items.length + restOf(s), step = s.kind === 'sounds' ? 400 : 100;
+  const b = el('button', 'btn', `Show ${Math.min(step, restOf(s))} more`);
+  b.setAttribute('aria-label', `${b.textContent} in ${s.title}`);
+  b.addEventListener('click', () => { b.disabled = true; show[s.title] = s.items.length + step; load().catch(() => { b.disabled = false; toast("The board's server is not answering."); }); });
+  return el('div', 'more', `Showing the newest ${s.items.length} of ${all}.`, b);
+}
+
+// What the board does not show one by one, so nothing goes missing without a word.
+function renderLeft() {
+  const box = $('left'), left = DATA.left || [];
+  box.hidden = !left.length;
+  const n = (k) => left.reduce((sum, s) => sum + s[k], 0);
+  const say = (s) => [
+    s.runs ? `${s.frames} numbered frames are grouped into ${s.runs} ${s.runs === 1 ? 'item' : 'items'}.` : '',
+    s.ignored ? `${s.ignored} ${s.ignored === 1 ? 'file is' : 'files are'} left out by name or folder.` : '',
+    s.over ? `${s.over} more ${s.over === 1 ? 'file is' : 'files are'} past what one section holds.` : '',
+  ].filter(Boolean).join(' ');
+  box.replaceChildren(
+    el('summary', null, say({ frames: n('frames'), runs: n('runs'), ignored: n('ignored'), over: n('over') })),
+    ...left.map((s) => el('p', null, el('b', null, s.section), ': ' + say(s))),
+    el('p', null, 'To change this, set "ignore" and "frames" in glitchless.board.json, then reload this page. Anything you marked or an agent posted always stays.'),
+  );
+}
+
 function render() {
   const root = $('root'), nav = $('nav');
   root.replaceChildren(); nav.replaceChildren();
@@ -285,16 +320,17 @@ function render() {
   for (const k of Object.keys(sendPainters)) delete sendPainters[k];
   const box = $('problems'); box.replaceChildren();
   for (const p of DATA.problems || []) box.append(el('div', 'notice', p));
+  renderLeft();
   if (!DATA.sections.length) {
     root.append(el('p', 'empty', 'Nothing on the board yet. Name the folders that hold your pictures, captures and sounds under "sections" in glitchless.board.json, or have an agent post a take with the board_post tool.'));
     return;
   }
   for (const s of DATA.sections) {
     const id = slug(s.title);
-    const link = el('a', null, s.title, el('b', null, String(s.items.length))); link.href = '#' + id;
+    const link = el('a', null, s.title, el('b', null, String(s.items.length + restOf(s)))); link.href = '#' + id;
     nav.append(link);
     const what = s.kind === 'posts' ? 'Posted by agents, newest first' : s.missing ? 'Its folder is not there' : `${s.kind[0].toUpperCase() + s.kind.slice(1)} in the project`;
-    const sec = el('section', null, el('h2', null, s.title), el('div', 'from', `${what} · ${s.items.length} ${s.items.length === 1 ? 'item' : 'items'}`));
+    const sec = el('section', null, el('h2', null, s.title), el('div', 'from', `${what} · ${s.items.length + restOf(s)} ${s.items.length + restOf(s) === 1 ? 'item' : 'items'}`));
     sec.id = id;
     if (s.kind === 'sounds') {
       const list = el('div', 'sounds'), rows = [];
@@ -310,6 +346,7 @@ function render() {
       for (const it of s.items) grid.append(card(it, s));
       sec.append(grid);
     }
+    if (restOf(s)) sec.append(moreRow(s));
     root.append(sec);
   }
 }
@@ -326,7 +363,8 @@ function renderMessages() {
 function count() {
   const all = DATA ? DATA.sections.flatMap((s) => s.items) : [];
   const n = all.filter((it) => { const m = marks[it.id]; return m && m.v && !m.stale; }).length;
-  $('count').textContent = `${n} marked of ${all.length}`;
+  const rest = DATA ? DATA.sections.filter((s) => s.rest) : [];
+  $('count').textContent = `${rest.reduce((sum, s) => sum + s.rest.keep + s.rest.redo, n)} marked of ${rest.reduce((sum, s) => sum + restOf(s), all.length)}`;
 }
 function showWaiting(names) {
   const w = $('waiting');
@@ -335,7 +373,9 @@ function showWaiting(names) {
   w.title = names.length ? 'A click goes to them at once.' : 'Verdicts are held in the record for the next agent that asks.';
 }
 async function load() {
-  DATA = await (await fetch('/api/state')).json();
+  const got = await fetch('/api/state' + (Object.keys(show).length ? '?show=' + encodeURIComponent(JSON.stringify(show)) : ''));
+  if (!got.ok) throw new Error((await got.json().catch(() => ({}))).error || `The board answered ${got.status}.`);
+  DATA = await got.json();
   marks = DATA.marks || {};
   messages = DATA.messages || []; renderMessages();
   $('project').textContent = DATA.project;
@@ -354,11 +394,20 @@ function setStage(name) {
 $('stage').addEventListener('click', () => setStage(stages[(stages.indexOf(document.body.dataset.stage) + 1) % stages.length]));
 try { const saved = localStorage.getItem('glitchless-board.stage'); if (stages.includes(saved)) setStage(saved); } catch {}
 
+// The board was started again on this address. This page's clicks carry the last run's token, so it starts
+// again too, unless that would lose a note being typed.
+function newRun() {
+  const at = document.activeElement;
+  if (at && at.tagName === 'INPUT' && at.type === 'text' && at.value) toast('The board was restarted. Copy your note, then reload this page to go on.', 600000);
+  else location.reload();
+}
+
 // The live link: other pages' clicks, new takes from agents, messages, and who is waiting.
 function listen() {
   const es = new EventSource('/api/events');
   es.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    if (m.run && m.run !== BOOT.run) return newRun();
     if (m.type === 'waiters') showWaiting(m.waiting);
     else if (m.type === 'verdict') { if (m.mark) marks[m.item] = m.mark; else delete marks[m.item]; if (painters[m.item]) painters[m.item](); count(); }
     else if (m.type === 'message') { messages.push(m.message); renderMessages(); toast(`${m.message.from} left a message for ${m.message.to}.`); }

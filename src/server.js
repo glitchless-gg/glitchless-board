@@ -55,12 +55,14 @@ async function readJsonBody(req) {
 /**
  * Builds the board for a config without listening. Returns { server, board, record, token, config }.
  * `codex` is the client Send to Codex talks through (the tests pass a stand-in); `codexOn` turns the feature on.
+ * `reload` reads the config again when its file changes (loadConfig, unless a host has rules of its own).
  */
-export function createServer({ config, record = openRecord(config.stateDir), codex = null, codexOn, sendVia, limits, log = () => {} } = {}) {
+export function createServer({ config, record = openRecord(config.stateDir), codex = null, codexOn, sendVia, reload, limits, log = () => {} } = {}) {
   const version = packageVersion();
   const token = crypto.randomBytes(16).toString('hex');
+  const run = crypto.randomBytes(8).toString('hex'); // which start of the board a page belongs to
   let port = config.port;
-  const board = createBoard({ config, record, codex, codexOn: codexOn ?? config.codex.send, sendVia: sendVia ?? config.codex.via, port: () => port, limits, log });
+  const board = createBoard({ config, record, codex, codexOn: codexOn ?? config.codex.send, sendVia: sendVia ?? config.codex.via, port: () => port, reload, limits, log });
   const mcp = createMcp(board, { version });
   const pages = new Set();
   board.on((msg) => {
@@ -90,7 +92,7 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
 
       if (req.method === 'GET' && pathname === '/') {
         const nonce = crypto.randomBytes(16).toString('base64');
-        const boot = JSON.stringify({ token, project: config.name, port, version, server: SERVER_NAME }).replace(/</g, '\\u003c');
+        const boot = JSON.stringify({ token, run, project: board.config.name, port, version, server: SERVER_NAME }).replace(/</g, '\\u003c');
         // Functions, so a "$" in a game's name is put in as it is.
         const html = fs.readFileSync(path.join(UI, 'index.html'), 'utf8').replace('/*BOOT*/null', () => boot).replaceAll('__NONCE__', () => nonce);
         res.writeHead(200, {
@@ -107,11 +109,20 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
         res.writeHead(200, { 'content-type': ASSETS[pathname], 'cache-control': 'max-age=3600', 'x-content-type-options': 'nosniff' });
         return fs.createReadStream(path.join(UI, pathname.slice(1))).pipe(res);
       }
-      if (req.method === 'GET' && pathname === '/api/ping') return json(res, 200, { board: 'glitchless-board', version, pid: process.pid, project: config.name });
-      if (req.method === 'GET' && pathname === '/api/state') return json(res, 200, { version, port, server: SERVER_NAME, ...board.state() });
+      if (req.method === 'GET' && pathname === '/api/ping') return json(res, 200, { board: 'glitchless-board', version, pid: process.pid, project: board.config.name });
+      if (req.method === 'GET' && pathname === '/api/state') {
+        let show;
+        try {
+          show = JSON.parse(url.searchParams.get('show')) || {};
+        } catch {
+          throw Object.assign(new Error('"show" should be JSON: { "Section title": how many }.'), { status: 400 });
+        }
+        await board.ready();
+        return json(res, 200, { version, port, server: SERVER_NAME, ...board.state({ show }) });
+      }
       if (req.method === 'GET' && pathname === '/api/events') {
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', connection: 'keep-alive' });
-        res.write(`data: ${JSON.stringify({ type: 'waiters', waiting: board.waitingNames() })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'waiters', waiting: board.waitingNames(), run })}\n\n`);
         pages.add(res);
         const beat = setInterval(() => res.write(': beat\n\n'), 25000);
         req.on('close', () => {
@@ -121,6 +132,7 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
         return;
       }
       if (req.method === 'GET' && pathname === '/media') {
+        await board.ready({ any: true });
         const real = board.media(url.searchParams.get('p') || '');
         if (!real) return json(res, 404, { error: 'Not a picture or sound of this project.' });
         const size = fs.statSync(real).size;
@@ -142,11 +154,13 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
       if (req.method === 'POST' && pathname === '/api/verdict') {
         if (!fromThePage(req)) return json(res, 403, { error: "Verdicts come from the board's page only." });
         const b = await readJsonBody(req);
+        await board.ready({ any: true });
         return json(res, 200, board.giveVerdict({ item: String(b.item ?? ''), v: b.v, take: b.take, note: b.note }));
       }
       if (req.method === 'POST' && pathname === '/api/send') {
         if (!fromThePage(req)) return json(res, 403, { error: "Sending comes from the board's page only." });
         const b = await readJsonBody(req);
+        await board.ready({ any: true });
         try {
           return json(res, 200, await board.sendToCodex(String(b.item ?? '')));
         } catch (err) {
@@ -159,6 +173,8 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
         // Headers and a heartbeat go out at once, so a client's idle timeout never ends a long wait.
         res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
         const beat = setInterval(() => res.write(' '), 20000);
+        await board.ready({ any: true }).catch(() => {}); // a verdict is told with what the project says about it
+        if (res.destroyed) return clearInterval(beat);
         const wait = board.startWait({
           name: q.get('as') || 'agent',
           since: q.has('since') ? Number(q.get('since')) : undefined,
@@ -185,7 +201,7 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
         res.on('close', () => {
           if (!res.writableEnded) for (const fn of gone) fn();
         });
-        const ctx = { door: 'mcp', thread: board.threadOfKey(url.searchParams.get('k')), onClose: (fn) => gone.push(fn) };
+        const ctx = { door: 'mcp', thread: board.threadOfKey(url.searchParams.get('k')), onClose: (fn) => (res.destroyed ? fn() : gone.push(fn)) };
         const out = await mcp(body, ctx);
         if (out) return json(res, 200, out);
         res.writeHead(202);
@@ -211,6 +227,7 @@ export function createServer({ config, record = openRecord(config.stateDir), cod
         server.listen(wantPort, '127.0.0.1', () => {
           port = server.address().port;
           resolve(port);
+          board.ready().catch(() => {}); // so the first page finds it done: a request that needs it reports what went wrong
         });
       });
     },
@@ -239,6 +256,7 @@ export async function startServer({ dir = process.cwd(), port, record, codexOn, 
   const made = createServer({ config, codexOn, sendVia, log });
   const at = await made.listen(config.port);
   markServing(config.stateDir, at);
+  await made.board.ready();
   const stats = made.board.stats();
   log(`Glitchless Board for ${config.name}: http://127.0.0.1:${at}/`);
   log(`  ${stats.items} ${stats.items === 1 ? 'item' : 'items'} in ${stats.sections} ${stats.sections === 1 ? 'section' : 'sections'}. Agents: MCP at http://127.0.0.1:${at}/mcp`);

@@ -36,6 +36,8 @@ export function createMcp(board, { version = '0.0.0' } = {}) {
         const fn = Object.hasOwn(board.tools, name) ? board.tools[name] : null;
         if (!fn) return fail(-32602, `Unknown tool: ${name}`);
         try {
+          // Only what lists the project needs it read again. A post brings its own files.
+          await board.ready({ any: !['board_list', 'board_read'].includes(name) });
           const result = await fn(msg.params.arguments || {}, ctx);
           return reply({ content: [{ type: 'text', text: JSON.stringify(result, null, 1) }] });
         } catch (err) {

@@ -17,7 +17,7 @@ export function adoptThread(config, { thread, item, name } = {}) {
   const record = openRecord(config.stateDir);
   const itemId = typeof item === 'string' && item ? item : null;
   if (itemId) {
-    const known = scanProject(config).has(itemId) || record.events.some((e) => e.type === 'post' && e.item === itemId);
+    const known = scanProject(config, { ids: new Set([itemId]) }).has(itemId) || record.events.some((e) => e.type === 'post' && e.item === itemId);
     if (!known) throw new Problem(`No item "${itemId}" on this board. Ids are listed by the board_list tool and shown under each card.`);
   }
   const already = record.events.some((e) => e.type === 'thread' && e.thread === thread);

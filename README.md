@@ -184,6 +184,8 @@ The guess is a starting point. Edit the file to match how you think about the ga
 | `kind` | `pictures` (a grid of cards), `captures` (wide cards, for screenshots of the game) or `sounds` (rows with a play button). |
 | `title` | The section's heading, and the first part of each item's id (`Characters/knight.png`). Each section needs its own. |
 | `split` | `"subfolders"` makes one section per folder inside, titled `Characters: bosses`, `Characters: enemies` and so on. |
+| `ignore` | Optional. Files and folders to leave out, such as `["renders", "*_thumb.png"]` (below). A section can have its own list too. |
+| `frames` | Optional. How many numbered pictures in one folder make a run of frames, shown as one item (below). Default `100`; `false` shows every one. A section can set its own. |
 | `logs` | Optional. Files that say how things were made (below). |
 | `codex` | Optional. `{ "send": true }` turns on Send to Codex (below). |
 | `root` | Optional. The game's folder, if it is not the folder this file is in. |
@@ -191,6 +193,18 @@ The guess is a starting point. Edit the file to match how you think about the ga
 Pictures are `.png`, `.jpg`, `.jpeg`, `.webp` and `.gif`. Sounds are `.wav`, `.mp3` and `.ogg`. Nothing else is shown or served.
 
 Add `.glitchless/` to `.gitignore`. The board keeps its record there.
+
+The file is read again when it changes, so a running board picks up new sections, `ignore`, `frames`, `logs` and `name` the next time the page loads or an agent lists the board. If the file has a mistake, the board keeps its last good settings and says so on the page. `port` and `codex` need a restart.
+
+### Big games
+
+A game can hold tens of thousands of pictures that nobody means to judge one by one.
+
+- **Frames of a render.** A long run of evenly numbered pictures in one folder (`frame_0001.png`, `frame_0002.png`...) is one item with one verdict, shown by its middle picture. `frames` sets how long a run has to be.
+- **Folders to leave out.** In `ignore`, a pattern without `/` is a file or folder name anywhere (`renders`, `*_thumb.png`). One with `/` is a path from the game's root (`art/old/**`). `*` stands for part of a name, `**` for any folders. A pattern that starts with `!` takes an earlier one back. `node_modules` is never searched.
+- **Long sections.** The page shows the newest 100 pictures or 400 sounds of a section, with a button for more.
+
+The page says how many files were grouped or left out, by section. Anything you marked or noted, and anything an agent posted, always stays an item of its own.
 
 ### Logs: how a thing was made
 
